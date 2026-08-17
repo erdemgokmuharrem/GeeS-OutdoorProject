@@ -1,0 +1,1304 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+}
+
+// ─── ENUMs ───────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  CATALOG_MANAGER
+  ORDER_MANAGER
+  CONTENT_EDITOR
+  SUPPORT_READONLY
+  CUSTOMER
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  OUT_OF_STOCK
+  ARCHIVED
+}
+
+enum AttributeType {
+  TEXT
+  NUMBER
+  BOOLEAN
+  SELECT
+  MULTI_SELECT
+  COLOR
+  DATE
+}
+
+enum InventoryMovementType {
+  INITIAL
+  ADJUSTMENT
+  PURCHASE_ORDER
+  SALE
+  SALE_CANCEL
+  RETURN
+  IMPORT_SYNC
+  MANUAL_OVERRIDE
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAYMENT_CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  COMPLETED
+  CANCELLED
+  REFUND_REQUESTED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum CouponType {
+  FIXED_AMOUNT
+  PERCENTAGE
+  FREE_SHIPPING
+}
+
+enum ArticleStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum XmlFeedStatus {
+  ACTIVE
+  INACTIVE
+  ERROR
+}
+
+enum XmlFeedAuthType {
+  NONE
+  BASIC_AUTH
+  API_KEY_HEADER
+  QUERY_TOKEN
+}
+
+enum XmlImportJobStatus {
+  QUEUED
+  FETCHING
+  PARSING
+  VALIDATING
+  PREVIEW_READY
+  IMPORTING
+  COMPLETED
+  PARTIALLY_COMPLETED
+  FAILED
+  CANCELLED
+  ROLLED_BACK
+}
+
+enum XmlExportJobStatus {
+  QUEUED
+  GENERATING
+  COMPLETED
+  FAILED
+}
+
+enum MissingProductPolicy {
+  IGNORE
+  ZERO_STOCK
+  DRAFT
+  DEACTIVATE
+}
+
+enum StorageProvider {
+  LOCAL
+  S3
+  R2
+  MINIO
+}
+
+// ─── KULLANICI ve YETKİ ───────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  passwordHash  String? // Auth.js credentials provider
+  role          UserRole  @default(CUSTOMER)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime? // Soft delete
+
+  // Auth.js ilişkileri
+  accounts Account[]
+  sessions Session[]
+
+  // İçerik
+  articles Article[] @relation("ArticleAuthor")
+
+  // Müşteri ilişkileri
+  orders    Order[]
+  addresses Address[]
+  wishlist  Wishlist?
+  cart      Cart?
+
+  // Yönetim
+  auditLogs     AuditLog[]
+  xmlImportJobs XmlImportJob[]
+
+  @@map("users")
+}
+
+// Auth.js OAuth hesapları (ileride Google, Apple vb. için)
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ─── DENETİM KAYDI ───────────────────────────────────────────────────────────
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  userId        String?  // Null ise sistem/scheduler
+  userEmail     String? // Snapshot (kullanıcı silinirse kaybolmasın)
+  userRole      String?
+  action        String // CREATE, UPDATE, DELETE, ARCHIVE, LOGIN, EXPORT vb.
+  entityType    String // Product, Order, XmlFeed vb.
+  entityId      String?
+  entitySummary String? @db.Text // İnsan okunabilir özet
+  before        Json? // Değişiklik öncesi snapshot (hassas alanlar hariç)
+  after         Json? // Değişiklik sonrası snapshot
+  ipAddress     String?
+  userAgent     String?
+  correlationId String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ─── KATALOG ─────────────────────────────────────────────────────────────────
+
+model Brand {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?   @db.Text
+  logoUrl     String?
+  website     String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  products Product[]
+
+  @@map("brands")
+}
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?   @db.Text
+  imageUrl    String?
+  parentId    String?
+  level       Int       @default(0)
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryTree")
+
+  products           ProductCategory[]
+  attributeGroups    AttributeDefinition[]
+  seoMetadata        SeoMetadata?          @relation("CategorySeo")
+
+  @@index([parentId])
+  @@index([slug])
+  @@map("categories")
+}
+
+model AttributeDefinition {
+  id           String        @id @default(cuid())
+  name         String
+  slug         String
+  type         AttributeType @default(TEXT)
+  unit         String? // kg, cm, L vb.
+  isFilterable Boolean       @default(false)
+  isVariant    Boolean       @default(false) // Varyant eksenlerinden biri mi?
+  sortOrder    Int           @default(0)
+  isRequired   Boolean       @default(false)
+  categoryId   String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  category Category? @relation(fields: [categoryId], references: [id])
+  options  AttributeOption[]
+  values   ProductAttributeValue[]
+
+  @@unique([categoryId, slug])
+  @@map("attribute_definitions")
+}
+
+model AttributeOption {
+  id           String   @id @default(cuid())
+  definitionId String
+  value        String
+  colorHex     String? // Renk tipi için
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  definition AttributeDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+
+  @@unique([definitionId, value])
+  @@map("attribute_options")
+}
+
+model Product {
+  id              String        @id @default(cuid())
+  name            String
+  slug            String        @unique
+  shortDescription String?      @db.Text
+  description     String?       @db.Text
+  brandId         String?
+  status          ProductStatus @default(DRAFT)
+
+  // Tanımlayıcılar
+  sku             String?   @unique
+  barcode         String?
+  supplierCode    String? // Tedarikçi ürün kodu
+  externalId      String? // Harici sistem ID'si
+
+  // Fiyat (minor unit — kuruş cinsinden)
+  // Varyantı olmayan ürünler için doğrudan fiyat
+  priceMinorUnit         Int? // Normal fiyat (kuruş)
+  comparePriceMinorUnit  Int? // Karşılaştırma/eski fiyat (kuruş)
+  costPriceMinorUnit     Int? // Alış fiyatı (opsiyonel)
+  currency               String  @default("TRY")
+  taxClass               String  @default("standard") // standard, reduced, zero
+
+  // Stok (varyantı olmayan ürünler için)
+  stockQuantity   Int     @default(0)
+  lowStockThreshold Int?
+  trackInventory  Boolean @default(true)
+  allowBackorder  Boolean @default(false)
+
+  // Fiziksel özellikler
+  weightGrams  Int? // Gram cinsinden
+  lengthCm     Int?
+  widthCm      Int?
+  heightCm     Int?
+
+  // SEO
+  seoTitle       String?
+  seoDescription String?
+  canonicalUrl   String?
+
+  // Flags
+  isFeatured        Boolean @default(false)
+  isDigital         Boolean @default(false)
+  taxIncluded       Boolean @default(true) // Türkiye için genellikle true
+  includeInExport   Boolean @default(true) // XML export'a dahil mi?
+
+  // Soft delete ve zaman damgaları
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  brand Brand? @relation(fields: [brandId], references: [id])
+
+  categories      ProductCategory[]
+  variants        ProductVariant[]
+  media           ProductMedia[]
+  attributeValues ProductAttributeValue[]
+  sourceBindings  ProductSourceBinding[]
+  relatedProducts ProductRelation[]       @relation("ProductRelations")
+  relatedTo       ProductRelation[]       @relation("RelatedProducts")
+  orderItems      OrderItem[]
+  wishlistItems   WishlistItem[]
+  cartItems       CartItem[]
+  seoMetadata     SeoMetadata?            @relation("ProductSeo")
+
+  @@index([status])
+  @@index([brandId])
+  @@index([slug])
+  @@index([createdAt])
+  @@map("products")
+}
+
+model ProductCategory {
+  productId  String
+  categoryId String
+  sortOrder  Int    @default(0)
+  isPrimary  Boolean @default(false) // Birden fazla kategori varsa birincil kategori
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([productId, categoryId])
+  @@map("product_categories")
+}
+
+model ProductVariant {
+  id        String  @id @default(cuid())
+  productId String
+  name      String // Örn: "Kırmızı / L"
+  sku       String  @unique
+  barcode   String?
+  isActive  Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  // Fiyat (minor unit — boşsa ürün fiyatı kullanılır)
+  priceMinorUnit        Int?
+  comparePriceMinorUnit Int?
+  currency              String @default("TRY")
+
+  // Stok
+  stockQuantity     Int     @default(0)
+  lowStockThreshold Int?
+  trackInventory    Boolean @default(true)
+  allowBackorder    Boolean @default(false)
+
+  // Fiziksel
+  weightGrams Int?
+
+  // Varyant eksenleri (renk, beden vb.)
+  options Json // {color: "Kırmızı", size: "L"}
+
+  // Görsel
+  imageUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  product           Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventoryMovements InventoryMovement[]
+  media             ProductMedia[]
+
+  @@index([productId])
+  @@map("product_variants")
+}
+
+model ProductAttributeValue {
+  id           String  @id @default(cuid())
+  productId    String
+  definitionId String
+  value        String  @db.Text
+  numericValue Decimal? @db.Decimal(10, 4) // Sayısal karşılaştırma için
+
+  product    Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  definition AttributeDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, definitionId])
+  @@map("product_attribute_values")
+}
+
+model ProductMedia {
+  id               String   @id @default(cuid())
+  productId        String
+  variantId        String?
+  providerAssetId  String   @unique
+  originalFileName String
+  mimeType         String
+  sizeBytes        Int
+  width            Int?
+  height           Int?
+  altText          String?
+  sortOrder        Int      @default(0)
+  isPrimary        Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  product         Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant         ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([productId, sortOrder])
+  @@index([variantId])
+  @@map("product_media")
+}
+
+
+model InventoryMovement {
+  id          String                @id @default(cuid())
+  variantId   String?
+  productId   String?
+  type        InventoryMovementType
+  quantity    Int // Pozitif veya negatif
+  balanceBefore Int
+  balanceAfter  Int
+  reason      String?
+  reference   String? // Sipariş ID, XML job ID vb.
+  createdById String?
+  createdAt   DateTime              @default(now())
+
+  variant ProductVariant? @relation(fields: [variantId], references: [id])
+
+  @@index([variantId, createdAt])
+  @@index([productId, createdAt])
+  @@map("inventory_movements")
+}
+
+model ProductRelation {
+  productId String
+  relatedId String
+  type      String @default("related") // related, complementary, similar
+
+  product Product @relation("ProductRelations", fields: [productId], references: [id], onDelete: Cascade)
+  related Product @relation("RelatedProducts", fields: [relatedId], references: [id], onDelete: Cascade)
+
+  @@id([productId, relatedId, type])
+  @@map("product_relations")
+}
+
+// XML içe aktarma ile bağlı ürünlerin kaydı
+model ProductSourceBinding {
+  id         String   @id @default(cuid())
+  feedId     String
+  externalId String // Tedarikçi ürün ID'si
+  productId  String
+  lastSyncAt DateTime?
+  missingCount Int    @default(0) // Feed'de kaç kez bulunamadı
+  lastSeenAt DateTime?
+
+  feed    XmlFeed @relation(fields: [feedId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([feedId, externalId])
+  @@index([productId])
+  @@map("product_source_bindings")
+}
+
+// ─── TİCARET — SEPET ─────────────────────────────────────────────────────────
+
+model Cart {
+  id         String   @id @default(cuid())
+  userId     String?  @unique // Null ise misafir
+  sessionId  String?  @unique // Misafir cart için
+  couponId   String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  expiresAt  DateTime?
+
+  user   User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  coupon Coupon?  @relation(fields: [couponId], references: [id])
+  items  CartItem[]
+
+  @@map("carts")
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  cartId    String
+  productId String
+  variantId String?
+  quantity  Int
+  addedAt   DateTime @default(now())
+
+  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([cartId, productId, variantId])
+  @@map("cart_items")
+}
+
+// ─── TİCARET — SİPARİŞ ───────────────────────────────────────────────────────
+
+model Address {
+  id          String    @id @default(cuid())
+  userId      String?
+  label       String?  // "Ev", "İş" vb.
+  firstName   String
+  lastName    String
+  phone       String?
+  email       String?
+  company     String?
+  addressLine1 String
+  addressLine2 String?
+  city        String
+  district    String?
+  postalCode  String?
+  country     String   @default("TR")
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user           User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  ordersShipping Order[] @relation("ShippingAddress")
+  ordersBilling  Order[] @relation("BillingAddress")
+
+  @@index([userId])
+  @@map("addresses")
+}
+
+model Order {
+  id             String      @id @default(cuid())
+  orderNumber    String      @unique // İnsan okunabilir sipariş no
+  userId         String?
+  guestEmail     String?
+  status         OrderStatus @default(PENDING_PAYMENT)
+  notes          String?     @db.Text
+  adminNotes     String?     @db.Text
+
+  // Para (minor unit — kuruş)
+  subtotalMinorUnit    Int // İndirim öncesi
+  discountMinorUnit    Int @default(0)
+  shippingMinorUnit    Int @default(0)
+  taxMinorUnit         Int @default(0)
+  totalMinorUnit       Int // Ödenecek toplam
+  currency             String @default("TRY")
+
+  // Adresler (snapshot — müşteri değiştirsede sipariş bozulmasın)
+  shippingAddressId String?
+  billingAddressId  String?
+  shippingAddressSnapshot Json? // Adres snapshot
+  billingAddressSnapshot  Json?
+
+  couponId   String?
+  couponCode String?
+  couponDiscountMinorUnit Int @default(0)
+
+  // Idempotency
+  idempotencyKey String @unique
+
+  cancelledAt    DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user            User?             @relation(fields: [userId], references: [id])
+  shippingAddress Address?          @relation("ShippingAddress", fields: [shippingAddressId], references: [id])
+  billingAddress  Address?          @relation("BillingAddress", fields: [billingAddressId], references: [id])
+  coupon          Coupon?           @relation(fields: [couponId], references: [id])
+
+  items           OrderItem[]
+  statusHistory   OrderStatusHistory[]
+  payments        Payment[]
+  shipments       Shipment[]
+  refunds         Refund[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@index([orderNumber])
+  @@map("orders")
+}
+
+model OrderItem {
+  id        String   @id @default(cuid())
+  orderId   String
+  productId String? // Soft reference (ürün silinse dahi sipariş kalır)
+
+  // Ürün bilgisi snapshot — ürün değişse bile sipariş geçmişi korunur
+  productName    String
+  productSku     String
+  variantName    String?
+  variantOptions Json? // {color: "Kırmızı", size: "L"}
+
+  quantity         Int
+  unitPriceMinorUnit Int // Satın alma anındaki birim fiyat (kuruş)
+  discountMinorUnit  Int @default(0) // Kalem bazı indirim
+  taxRate          Decimal @db.Decimal(5, 4) // Örn: 0.2000 = %20
+  taxMinorUnit     Int     @default(0)
+  totalMinorUnit   Int // Toplam kalem tutarı
+  currency         String @default("TRY")
+
+  imageUrl String?
+
+  createdAt DateTime @default(now())
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id        String      @id @default(cuid())
+  orderId   String
+  fromStatus OrderStatus?
+  toStatus  OrderStatus
+  note      String?     @db.Text
+  createdBy String? // UserId
+  createdAt DateTime    @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_history")
+}
+
+model StockReservation {
+  id        String   @id @default(cuid())
+  orderId   String
+  productId String
+  variantId String?
+  quantity  Int
+  expiresAt DateTime
+  released  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId, variantId])
+  @@map("stock_reservations")
+}
+
+// ─── TİCARET — ÖDEME ─────────────────────────────────────────────────────────
+
+model Payment {
+  id                String        @id @default(cuid())
+  orderId           String
+  providerPaymentId String? // Ödeme sağlayıcı referansı
+  provider          String // mock, iyzico, stripe vb.
+  status            PaymentStatus @default(PENDING)
+  amountMinorUnit   Int
+  currency          String        @default("TRY")
+  idempotencyKey    String        @unique
+
+  // KESİNLİKLE kart numarası, CVV veya tam kart verisi saklanmaz
+  // Yalnızca sağlayıcı tokenı/referansı
+  providerResponse  Json? // Sağlayıcı ham yanıtı (hassas veri maskelenerek)
+
+  failedAt    DateTime?
+  capturedAt  DateTime?
+  cancelledAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@index([idempotencyKey])
+  @@map("payments")
+}
+
+model WebhookEvent {
+  id             String   @id @default(cuid())
+  provider       String
+  eventType      String
+  idempotencyKey String   @unique // Çift işlemi önler
+  rawBody        String   @db.Text // Doğrulama için saklanır
+  status         String   @default("pending") // pending, processed, failed
+  processedAt    DateTime?
+  errorMessage   String?
+  createdAt      DateTime @default(now())
+
+  @@index([provider, eventType])
+  @@index([idempotencyKey])
+  @@map("webhook_events")
+}
+
+model Shipment {
+  id              String   @id @default(cuid())
+  orderId         String
+  provider        String? // Kargo sağlayıcısı
+  trackingNumber  String?
+  trackingUrl     String?
+  shippedAt       DateTime?
+  estimatedDelivery DateTime?
+  deliveredAt     DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@map("shipments")
+}
+
+model Refund {
+  id                String   @id @default(cuid())
+  orderId           String
+  paymentId         String?
+  providerRefundId  String?
+  amountMinorUnit   Int
+  currency          String   @default("TRY")
+  reason            String?
+  status            String   @default("pending")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@map("refunds")
+}
+
+// ─── KAMPANYA ─────────────────────────────────────────────────────────────────
+
+model Coupon {
+  id                 String     @id @default(cuid())
+  code               String     @unique
+  type               CouponType
+  valueMinorUnit     Int? // Sabit tutar (kuruş)
+  percentage         Decimal?   @db.Decimal(5, 2) // % değeri (0-100)
+  minOrderMinorUnit  Int? // Minimum sipariş tutarı
+  maxUsageTotal      Int? // Toplam kullanım limiti
+  maxUsagePerUser    Int? @default(1)
+  currentUsageCount  Int        @default(0)
+  isActive           Boolean    @default(true)
+  startsAt           DateTime?
+  expiresAt          DateTime?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  orders  Order[]
+  carts   Cart[]
+  usages  CouponUsage[]
+
+  @@map("coupons")
+}
+
+model CouponUsage {
+  id        String   @id @default(cuid())
+  couponId  String
+  userId    String?
+  orderId   String   @unique
+  usedAt    DateTime @default(now())
+
+  coupon Coupon @relation(fields: [couponId], references: [id])
+
+  @@index([couponId])
+  @@index([userId])
+  @@map("coupon_usages")
+}
+
+// ─── MÜŞTERİ ─────────────────────────────────────────────────────────────────
+
+model Wishlist {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items WishlistItem[]
+
+  @@map("wishlists")
+}
+
+model WishlistItem {
+  id         String   @id @default(cuid())
+  wishlistId String
+  productId  String
+  addedAt    DateTime @default(now())
+
+  wishlist Wishlist @relation(fields: [wishlistId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([wishlistId, productId])
+  @@map("wishlist_items")
+}
+
+model StockNotificationRequest {
+  id        String   @id @default(cuid())
+  email     String
+  productId String
+  variantId String?
+  fulfilled Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([email, productId, variantId])
+  @@map("stock_notification_requests")
+}
+
+// ─── İÇERİK ──────────────────────────────────────────────────────────────────
+
+model Article {
+  id              String        @id @default(cuid())
+  title           String
+  slug            String        @unique
+  excerpt         String?       @db.Text
+  content         String        @db.Text
+  status          ArticleStatus @default(DRAFT)
+  type            String        @default("blog") // blog, guide, faq, page
+  authorId        String?
+  coverImageUrl   String?
+  scheduledAt     DateTime?
+  publishedAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  deletedAt       DateTime?
+
+  author      User?               @relation("ArticleAuthor", fields: [authorId], references: [id])
+  categories  ArticleCategory[]
+  tags        ArticleTag[]
+  seoMetadata SeoMetadata?        @relation("ArticleSeo")
+
+  @@index([status, publishedAt])
+  @@index([type, status])
+  @@map("articles")
+}
+
+model ArticleCategory {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  parentId  String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  articles Article[]
+
+  @@map("article_categories")
+}
+
+model Tag {
+  id        String       @id @default(cuid())
+  name      String       @unique
+  slug      String       @unique
+  createdAt DateTime     @default(now())
+
+  articles ArticleTag[]
+
+  @@map("tags")
+}
+
+model ArticleTag {
+  articleId String
+  tagId     String
+
+  article Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  tag     Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([articleId, tagId])
+  @@map("article_tags")
+}
+
+model Page {
+  id          String    @id @default(cuid())
+  title       String
+  slug        String    @unique
+  content     String    @db.Text
+  isPublished Boolean   @default(false)
+  sortOrder   Int       @default(0)
+  // LEGAL_REVIEW_REQUIRED alanlar (true ise içerik değiştirilmeden yayınlanamaz)
+  requiresLegalReview Boolean @default(false)
+  legalReviewedAt     DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  seoMetadata SeoMetadata? @relation("PageSeo")
+
+  @@map("pages")
+}
+
+model Menu {
+  id        String     @id @default(cuid())
+  name      String
+  location  String     @unique // header-main, header-top, footer-links vb.
+  isActive  Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  items MenuItem[]
+
+  @@map("menus")
+}
+
+model MenuItem {
+  id        String   @id @default(cuid())
+  menuId    String
+  parentId  String?
+  label     String
+  url       String?
+  target    String   @default("_self") // _self, _blank
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+
+  menu     Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  parent   MenuItem?  @relation("MenuItemTree", fields: [parentId], references: [id])
+  children MenuItem[] @relation("MenuItemTree")
+
+  @@index([menuId, sortOrder])
+  @@map("menu_items")
+}
+
+model Banner {
+  id          String    @id @default(cuid())
+  title       String
+  location    String // hero, announcement-bar, category-top vb.
+  imageUrl    String?
+  mobileImageUrl String?
+  linkUrl     String?
+  linkText    String?
+  isActive    Boolean   @default(true)
+  sortOrder   Int       @default(0)
+  startsAt    DateTime?
+  endsAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([location, isActive])
+  @@map("banners")
+}
+
+model SeoMetadata {
+  id                String    @id @default(cuid())
+  entityType        String // product, category, article, page
+  productId         String?   @unique
+  categoryId        String?   @unique
+  articleId         String?   @unique
+  pageId            String?   @unique
+
+  title             String?
+  description       String?   @db.Text
+  keywords          String?
+  ogTitle           String?
+  ogDescription     String?   @db.Text
+  ogImageUrl        String?
+  canonicalUrl      String?
+  noIndex           Boolean   @default(false)
+  noFollow          Boolean   @default(false)
+  structuredData    Json? // JSON-LD override
+
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  product  Product?  @relation("ProductSeo", fields: [productId], references: [id], onDelete: Cascade)
+  category Category? @relation("CategorySeo", fields: [categoryId], references: [id], onDelete: Cascade)
+  article  Article?  @relation("ArticleSeo", fields: [articleId], references: [id], onDelete: Cascade)
+  page     Page?     @relation("PageSeo", fields: [pageId], references: [id], onDelete: Cascade)
+
+  @@map("seo_metadata")
+}
+
+// ─── SİSTEM AYARLARI ─────────────────────────────────────────────────────────
+
+model SystemSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     Json
+  group     String   @default("general") // general, email, payment, shipping, xml
+  isSecret  Boolean  @default(false) // Secret değerleri UI'da maskelenir
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+
+  @@index([group])
+  @@map("system_settings")
+}
+
+// ─── XML İÇE AKTARMA ─────────────────────────────────────────────────────────
+
+model XmlFeed {
+  id          String         @id @default(cuid())
+  name        String
+  description String?
+  url         String? // HTTPS URL (kaynak tipine göre)
+  authType    XmlFeedAuthType @default(NONE)
+  // Kimlik bilgileri şifreli saklanır — DÜZMETIN ASLA DEĞİL
+  encryptedCredentials String? @db.Text
+  status      XmlFeedStatus  @default(ACTIVE)
+  schedule    String? // cron ifadesi
+  isScheduled Boolean        @default(false)
+  lastRunAt   DateTime?
+  lastSuccessAt DateTime?
+  lastErrorMessage String?   @db.Text
+  missingProductPolicy MissingProductPolicy @default(ZERO_STOCK)
+  missingTolerance Int       @default(3) // Kaç import sonra aksiyon alınır
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  mappingProfiles XmlMappingProfile[]
+  importJobs      XmlImportJob[]
+  sourceBindings  ProductSourceBinding[]
+
+  @@map("xml_feeds")
+}
+
+model XmlMappingProfile {
+  id             String   @id @default(cuid())
+  feedId         String
+  name           String
+  recordNodePath String // Örn: /products/product
+  namespace      Json? // Namespace prefix → URI eşlemesi
+  isDefault      Boolean  @default(false)
+  version        Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  feed           XmlFeed          @relation(fields: [feedId], references: [id], onDelete: Cascade)
+  mappingRules   XmlMappingRule[]
+  categoryMappings CategoryMapping[]
+  brandMappings  BrandMapping[]
+  importJobs     XmlImportJob[]
+
+  @@map("xml_mapping_profiles")
+}
+
+model XmlMappingRule {
+  id            String  @id @default(cuid())
+  profileId     String
+  sourceXPath   String // Kaynak XML yolu (XPath)
+  targetField   String // Hedef platform alanı
+  transformType String? // trim, uppercase, price_formula, tax_convert vb.
+  transformConfig Json? // Dönüşüm parametreleri
+  isRequired    Boolean @default(false)
+  sortOrder     Int     @default(0)
+
+  profile XmlMappingProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@map("xml_mapping_rules")
+}
+
+model CategoryMapping {
+  id         String @id @default(cuid())
+  profileId  String
+  sourceValue String // Kaynak kategori adı/kodu
+  targetCategoryId String?
+  action     String @default("map") // map, create, quarantine
+
+  profile XmlMappingProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, sourceValue])
+  @@map("category_mappings")
+}
+
+model BrandMapping {
+  id          String @id @default(cuid())
+  profileId   String
+  sourceValue String // Kaynak marka adı
+  targetBrandId String?
+  action      String @default("map") // map, create, quarantine
+
+  profile XmlMappingProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, sourceValue])
+  @@map("brand_mappings")
+}
+
+model XmlImportJob {
+  id              String             @id @default(cuid())
+  feedId          String
+  profileId       String?
+  status          XmlImportJobStatus @default(QUEUED)
+  isDryRun        Boolean            @default(false)
+  triggeredBy     String             @default("manual") // manual, scheduler
+  triggeredByUserId String?
+  correlationId   String             @unique
+  idempotencyKey  String?            @unique
+
+  // Kaynak bilgisi
+  sourceUrl        String?
+  sourceEtag       String?
+  sourceLastModified DateTime?
+  sourceChecksum   String?
+
+  // Sayılar
+  totalCount       Int @default(0)
+  addedCount       Int @default(0)
+  updatedCount     Int @default(0)
+  unchangedCount   Int @default(0)
+  skippedCount     Int @default(0)
+  errorCount       Int @default(0)
+  deactivatedCount Int @default(0)
+
+  // Sonuç
+  previewData      Json? // Dry-run önizleme
+  errorSummary     Json?
+  warningMessages  Json?
+
+  profileVersion   Int?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  feed    XmlFeed            @relation(fields: [feedId], references: [id])
+  profile XmlMappingProfile? @relation(fields: [profileId], references: [id])
+  user    User?              @relation(fields: [triggeredByUserId], references: [id])
+  errors  XmlImportError[]
+
+  @@index([feedId, createdAt])
+  @@index([status])
+  @@map("xml_import_jobs")
+}
+
+model XmlImportError {
+  id          String   @id @default(cuid())
+  jobId       String
+  externalId  String? // Hatalı ürün ID'si
+  rowIndex    Int?
+  field       String? // Hatalı alan
+  errorType   String // validation, transform, mapping, db, parse
+  message     String   @db.Text
+  rawValue    String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  job XmlImportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("xml_import_errors")
+}
+
+// ─── XML DIŞA AKTARMA ─────────────────────────────────────────────────────────
+
+model XmlExportProfile {
+  id          String  @id @default(cuid())
+  name        String
+  slug        String  @unique
+  description String?
+  isActive    Boolean @default(true)
+
+  // XML yapısı
+  rootNodeName    String @default("catalog")
+  productNodeName String @default("product")
+  namespace       String? // XML namespace
+  encoding        String  @default("UTF-8")
+
+  // Filtreler (JSON — Faz 7'de ayrıntılanacak)
+  filters         Json? // {categories: [], brands: [], minStock: 0, activeOnly: true}
+
+  // Varyant formatı
+  variantsAsChildren Boolean @default(true) // true: child node, false: ayrı ürün
+
+  // Fiyat ayarları
+  priceIncludesTax Boolean @default(true)
+
+  // Cache
+  cacheEnabled      Boolean  @default(true)
+  cacheMaxAgeSeconds Int     @default(3600)
+  lastGeneratedAt   DateTime?
+  lastGeneratedUrl  String? // Object storage'da üretilmiş XML URL'si
+
+  // XSD doğrulama
+  xsdSchema  String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  mappings    XmlExportMapping[]
+  jobs        XmlExportJob[]
+  tokens      XmlFeedToken[]
+
+  @@map("xml_export_profiles")
+}
+
+model XmlExportMapping {
+  id           String  @id @default(cuid())
+  profileId    String
+  sourceField  String // Platform alanı
+  targetPath   String // Hedef XML yolu/alan adı
+  useCdata     Boolean @default(false)
+  transformType String?
+  transformConfig Json?
+  isFixed      Boolean @default(false) // true: sourceField yerine sabit değer
+  fixedValue   String?
+  sortOrder    Int     @default(0)
+
+  profile XmlExportProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@map("xml_export_mappings")
+}
+
+model XmlExportJob {
+  id          String           @id @default(cuid())
+  profileId   String
+  status      XmlExportJobStatus @default(QUEUED)
+  productCount Int             @default(0)
+  fileSizeBytes Int?
+  fileUrl     String? // Object storage URL
+  errorMessage String?         @db.Text
+  triggeredBy  String          @default("manual")
+  createdAt   DateTime         @default(now())
+  completedAt DateTime?
+
+  profile XmlExportProfile @relation(fields: [profileId], references: [id])
+
+  @@index([profileId, createdAt])
+  @@map("xml_export_jobs")
+}
+
+model XmlFeedToken {
+  id            String    @id @default(cuid())
+  profileId     String
+  token         String    @unique // Güvenli rastgele token
+  description   String?
+  ipAllowlist   String[] // Boşsa tüm IP'lere açık (tavsiye edilmez)
+  lastUsedAt    DateTime?
+  lastUsedIp    String?
+  expiresAt     DateTime?
+  revokedAt     DateTime? // Null ise aktif
+  createdAt     DateTime  @default(now())
+
+  profile XmlExportProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  accessLogs XmlFeedAccessLog[]
+
+  @@map("xml_feed_tokens")
+}
+
+model XmlFeedAccessLog {
+  id            String   @id @default(cuid())
+  tokenId       String
+  ipAddress     String
+  userAgent     String?
+  requestedAt   DateTime @default(now())
+  responseStatus Int     @default(200)
+  responseSizeBytes Int?
+  errorMessage  String?
+
+  token XmlFeedToken @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+
+  @@index([tokenId, requestedAt])
+  @@map("xml_feed_access_logs")
+}
